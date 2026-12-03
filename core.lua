@@ -157,7 +157,11 @@ end
 
 -- Sends the current session errors to another player using AceComm-3.0
 function addon:SendBugsToUser(player, session)
-	if type(player) ~= "string" or player:trim():len() < 2 then
+	if type(player) ~= "string" then
+		error(L["Player needs to be a valid name."])
+	end
+	player = player:trim()
+	if strlenutf8(player) < 2 then
 		error(L["Player needs to be a valid name."])
 	end
 	if not self.Serialize then
@@ -283,41 +287,6 @@ do
 	local as = LibStub("AceSerializer-3.0", true)
 	if as then
 		as:Embed(addon)
-	end
-
-	local popup = _G.StaticPopupDialogs
-	if type(popup) ~= "table" then
-		popup = {}
-	end
-	if type(popup.BugSackSendBugs) ~= "table" then
-		popup.BugSackSendBugs = {
-			text = L["Send all bugs from the currently viewed session (%d) in the sack to the player specified below."],
-			button1 = L["Send"],
-			button2 = CLOSE,
-			timeout = 0,
-			whileDead = true,
-			hideOnEscape = true,
-			hasEditBox = true,
-			OnAccept = function(self, data)
-				local recipient = self:GetEditBox():GetText()
-				addon:SendBugsToUser(recipient, data)
-			end,
-			OnShow = function(self)
-				self:GetButton1():Disable()
-			end,
-			EditBoxOnTextChanged = function(self)
-				local t = self:GetText()
-				local dialog = self:GetParent()
-				if t:len() > 2 and not t:find("%s") then
-					dialog:GetButton1():Enable()
-				else
-					dialog:GetButton1():Disable()
-				end
-			end,
-			enterClicksFirstButton = true,
-			--OnCancel = function() show() end, -- Need to wrap it so we don't pass |self| as an error argument to show().
-			preferredIndex = 1,
-		}
 	end
 
 	if type(BugSackDB) ~= "table" then

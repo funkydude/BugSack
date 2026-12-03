@@ -211,6 +211,105 @@ local function filterSack(editbox)
 	updateSackDisplay(true)
 end
 
+local showSendPopup
+do
+	local sendPopup, sendText, sendEditBox, sendConfirmButton, sendSession
+	function showSendPopup(session)
+		if not sendPopup then
+			sendPopup = isModern and CreateFrame("Frame", nil, UIParent, "PortraitFrameTexturedBaseTemplate") or CreateFrame("Frame", nil, UIParent)
+			sendPopup:Hide()
+			sendPopup:SetFrameStrata("DIALOG")
+			sendPopup:SetFixedFrameStrata(true)
+			sendPopup:SetFrameLevel(1005)
+			sendPopup:SetFixedFrameLevel(true)
+			sendPopup:SetSize(400, isModern and 164 or 140)
+			sendPopup:SetPoint("CENTER")
+			sendPopup:EnableMouse(true)
+
+			sendText = sendPopup:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+			sendText:SetSize(360, 0)
+			sendText:SetJustifyH("CENTER")
+			sendText:SetJustifyV("TOP")
+			sendText:SetNonSpaceWrap(true)
+
+			if isModern then
+				sendPopup:SetFrameLevelsFromBaseLevel(1005)
+				sendPopup:SetTitle(addonName)
+				sendPopup:SetTitleOffsets(0, 0)
+				sendPopup:SetBorder("HeldBagLayout")
+				sendPopup:SetPortraitTextureSizeAndOffset(38, -5, 0)
+				sendPopup:SetPortraitTextureRaw(133642)
+
+				sendText:SetPoint("TOP", 0, -40)
+			else
+				local border = CreateFrame("Frame", nil, sendPopup, "DialogBorderOpaqueTemplate")
+				border:SetAllPoints(sendPopup)
+
+				sendText:SetPoint("TOP", 0, -16)
+			end
+
+			sendEditBox = CreateFrame("EditBox", nil, sendPopup, "InputBoxTemplate")
+			sendEditBox:SetAutoFocus(false)
+			sendEditBox:SetSize(220, 20)
+			sendEditBox:SetPoint("TOP", sendText, "BOTTOM", 2, -12)
+			sendEditBox:SetTextInsets(0, 6, 0, 0)
+
+			local buttonTemplate = isModern and "SharedButtonTemplate" or "UIPanelButtonTemplate"
+			sendConfirmButton = CreateFrame("Button", nil, sendPopup, buttonTemplate)
+			sendConfirmButton:SetSize(128, 32)
+			sendConfirmButton:SetPoint("BOTTOMRIGHT", sendPopup, "BOTTOM", -6, 16)
+			sendConfirmButton:SetText(L["Send"])
+			sendConfirmButton:SetScript("OnClick", function()
+				local recipient = sendEditBox:GetText()
+				local sessionId = sendSession
+				sendPopup:Hide()
+				addon:SendBugsToUser(recipient, sessionId)
+			end)
+
+			local closeButton = CreateFrame("Button", nil, sendPopup, buttonTemplate)
+			closeButton:SetSize(128, 32)
+			closeButton:SetPoint("LEFT", sendConfirmButton, "RIGHT", 12, 0)
+			closeButton:SetText(CLOSE)
+			closeButton:SetScript("OnClick", function()
+				sendPopup:Hide()
+			end)
+
+			sendEditBox:SetScript("OnTextChanged", function(self)
+				local t = self:GetText():trim()
+				if strlenutf8(t) >= 2 and (isForever or not t:find("%s")) then
+					sendConfirmButton:Enable()
+				else
+					sendConfirmButton:Disable()
+				end
+			end)
+			sendEditBox:SetScript("OnEnterPressed", function()
+				if sendConfirmButton:IsEnabled() then
+					sendConfirmButton:Click()
+				end
+			end)
+			sendEditBox:SetScript("OnEscapePressed", function()
+				sendPopup:Hide()
+			end)
+
+			sendPopup:SetScript("OnHide", function()
+				sendEditBox:ClearFocus()
+				sendEditBox:SetText("")
+				sendSession = nil
+			end)
+		end
+
+		sendSession = session
+		local msg = L["Send all bugs from the currently viewed session (%d) in the sack to the player specified below."]:format(session)
+		sendText:SetText(msg)
+		sendEditBox:SetText("")
+		sendConfirmButton:Disable()
+		sendPopup:Show()
+		local height = (isModern and 134 or 110) + sendText:GetStringHeight()
+		sendPopup:SetHeight(height)
+		sendEditBox:SetFocus()
+	end
+end
+
 local function createBugSack()
 	window = CreateFrame("Frame", "BugSackFrame", UIParent, isModern and "PortraitFrameTemplate" or nil)
 	window:Hide()
@@ -461,10 +560,11 @@ local function createBugSack()
 		sendButton:SetHeight(40)
 		sendButton:SetText(L["Send bugs"])
 		sendButton:SetScript("OnClick", function()
-			local eo = currentSackContents[currentErrorIndex]
-			local popup = StaticPopup_Show("BugSackSendBugs", eo.session)
-			popup.data = eo.session
-			window:Hide()
+			local eo = currentSackContents and currentSackContents[currentErrorIndex]
+			if eo and eo.session then
+				showSendPopup(eo.session)
+				window:Hide()
+			end
 		end)
 	end
 
