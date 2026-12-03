@@ -231,6 +231,7 @@ local function createBugSack()
 		window:SetPortraitTextureSizeAndOffset(38, -5, 0)
 		window:SetPortraitTextureRaw(133642)
 		window.CloseButton:UnregisterAllEvents() -- Remove events registered by the template
+		window.CloseButton:SetScript("OnClick", addon.CloseSack)
 	end
 	window:SetScript("OnDragStart", window.StartMoving)
 	window:SetScript("OnDragStop", window.StopMovingOrSizing)
