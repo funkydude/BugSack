@@ -198,11 +198,11 @@ local function filterSack(editbox)
 		state = "BugSackTabAll"
 	else
 		for i, err in next, searchThrough do
-			if err.message and err.message:find(text) then
+			if err.message and err.message:find(text, nil, true) then
 				searchResults[#searchResults + 1] = err
-			elseif err.stack and err.stack:find(text) then
+			elseif err.stack and err.stack:find(text, nil, true) then
 				searchResults[#searchResults + 1] = err
-			elseif err.locals and err.locals:find(text) then
+			elseif err.locals and err.locals:find(text, nil, true) then
 				searchResults[#searchResults + 1] = err
 			end
 		end
