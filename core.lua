@@ -332,31 +332,42 @@ do
 	end
 	addon.db = sv
 
-	-- Make sure we grab any errors fired before bugsack loaded.
-	local session = addon:GetErrors(BugGrabber:GetSessionId())
-	if #session > 0 then
-		if not addon.db.mute then
-			local sound = LibSharedMedia:Fetch("sound", addon.db.soundMedia)
-			if addon.db.useMaster then
-				PlaySoundFile(sound, "Master")
-			else
-				PlaySoundFile(sound)
+	-- Wait until all BugSack files (sack.lua, config.lua, ldb.lua) have loaded
+	local initFrame = CreateFrame("Frame")
+	initFrame:SetScript("OnEvent", function(self, event, name)
+		if name == addonName then
+			self:UnregisterEvent(event)
+			self:SetScript("OnEvent", nil)
+
+			if addon.RegisterComm then
+				addon:RegisterComm("BugSack", "OnBugComm")
+			end
+
+			-- Set up our error event handler
+			EventRegistry:RegisterCallback("BugGrabber.BugGrabbed", onError, {})
+			EventRegistry:TriggerEvent("BugGrabber.DisplayRegistered")
+
+			-- Make sure we grab any errors fired before BugSack finished loading.
+			local sessionId = BugGrabber:GetSessionId()
+			local session = addon:GetErrors(sessionId)
+			if #session > 0 then
+				if not addon.db.mute then
+					local sound = LibSharedMedia:Fetch("sound", addon.db.soundMedia)
+					if addon.db.useMaster then
+						PlaySoundFile(sound, "Master")
+					else
+						PlaySoundFile(sound)
+					end
+				end
+				if addon.db.chatframe then
+					print(L["There's a bug in your soup!"])
+				end
+				if addon.db.auto and not InCombatLockdown() then
+					addon:OpenSack()
+				end
+				addon:UpdateDisplay()
 			end
 		end
-		if addon.db.chatframe then
-			print(L["There's a bug in your soup!"])
-		end
-		if addon.db.auto then
-			addon:OpenSack()
-		end
-		addon:UpdateDisplay()
-	end
-
-	if addon.RegisterComm then
-		addon:RegisterComm("BugSack", "OnBugComm")
-	end
-
-	-- Set up our error event handler
-	EventRegistry:RegisterCallback("BugGrabber.BugGrabbed", onError, {})
-	EventRegistry:TriggerEvent("BugGrabber.DisplayRegistered")
+	end)
+	initFrame:RegisterEvent("ADDON_LOADED")
 end
