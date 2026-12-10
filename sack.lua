@@ -25,13 +25,14 @@ local tabs = nil
 
 local countLabel, sessionLabel, textArea = nil, nil, nil
 local scrollArea, optionsFrame, wipeButton = nil, nil, nil
-local nextButton, prevButton, sendButton = nil, nil, nil
+local nextButton, prevButton, sendButton, highlightButton = nil, nil, nil, nil
 local searchLabel, searchBox = nil, nil
 
 local sessionFormat = "%s - |cffff4411%s|r - |cff44ff44%d|r" -- <date> - <sent by> - <session id>
 local countFormat = "%d/%d" -- 1/10
 local sourceFormat = L["Sent by %s (%s)"]
 local localFormat = L["Local (%s)"]
+local errorCodeBlockFormat = "```lua\n%s\n```"
 
 -- Updates the total bug count and so forth.
 local lastState = nil
@@ -54,6 +55,7 @@ local function updateSackDisplay(forceRefresh)
 	scrollArea:SetShown(not isOptions)
 	nextButton:SetShown(not isOptions)
 	prevButton:SetShown(not isOptions)
+	highlightButton:SetShown(not isOptions)
 	if sendButton then
 		sendButton:SetShown(not isOptions)
 	end
@@ -128,7 +130,9 @@ local function updateSackDisplay(forceRefresh)
 			sessionLabel:SetText(sessionFormat:format(type(eo.time) == "number" and date("%Y/%m/%d %H:%M:%S", eo.time) or tostring(eo.time), source, eo.session))
 		end
 		countLabel:SetText(countFormat:format(currentErrorIndex, size))
-		textArea:SetText(addon:FormatError(eo))
+		local formatted = addon:FormatError(eo):gsub("\n+$", "")
+		local text = errorCodeBlockFormat:format(formatted)
+		textArea:SetText(text)
 
 		if currentErrorIndex >= size then
 			nextButton:Disable()
@@ -140,6 +144,7 @@ local function updateSackDisplay(forceRefresh)
 		else
 			prevButton:Enable()
 		end
+		highlightButton:Enable()
 		if sendButton then
 			sendButton:Enable()
 		end
@@ -153,6 +158,7 @@ local function updateSackDisplay(forceRefresh)
 		textArea:SetText(L["You have no bugs, yay!"])
 		nextButton:Disable()
 		prevButton:Disable()
+		highlightButton:Disable()
 		if sendButton then
 			sendButton:Disable()
 		end
@@ -344,12 +350,12 @@ local function createBugSack()
 		PlaySound(845) -- SOUNDKIT.IG_QUEST_LOG_CLOSE
 	end)
 
-	local titlebg
+	local titlebg, closeButton
 	if not isModern then
 		titlebg = window:CreateTexture(nil, "BORDER")
 		titlebg:SetTexture(251966) --"Interface\\PaperDollInfoFrame\\UI-GearManager-Title-Background"
 		titlebg:SetPoint("TOPLEFT", 9, -6)
-		titlebg:SetPoint("BOTTOMRIGHT", window, "TOPRIGHT", -28, -24)
+		titlebg:SetPoint("BOTTOMRIGHT", window, "TOPRIGHT", addon.Serialize and -48 or -28, -24)
 
 		local dialogbg = window:CreateTexture(nil, "BACKGROUND")
 		dialogbg:SetTexture(136548) --"Interface\\PaperDollInfoFrame\\UI-Character-CharacterTab-L1"
@@ -413,15 +419,56 @@ local function createBugSack()
 		right:SetPoint("BOTTOMRIGHT", bottomright, "TOPRIGHT")
 		right:SetTexCoord(0.1171875, 0.2421875, 0, 1)
 
-		local close = CreateFrame("Button", nil, window, "UIPanelCloseButton")
-		close:SetFrameLevel(defaultLevel+1)
-		close:SetPoint("TOPRIGHT", isModern and -3 or 2, isModern and -3 or 1)
-		close:SetScript("OnClick", addon.CloseSack)
+		closeButton = CreateFrame("Button", nil, window, "UIPanelCloseButton")
+		closeButton:SetFrameLevel(defaultLevel+1)
+		closeButton:SetPoint("TOPRIGHT", 2, 1)
+		closeButton:SetScript("OnClick", addon.CloseSack)
+	end
+
+	if addon.Serialize then
+		sendButton = CreateFrame("Button", "BugSackSendButton", window)
+		if isModern then
+			local closeLevel = window.CloseButton:GetFrameLevel()
+			sendButton:SetFrameLevel(closeLevel)
+			local w, h = window.CloseButton:GetSize()
+			sendButton:SetSize(w, h)
+			sendButton:SetPoint("RIGHT", window.CloseButton, "LEFT", -1, 0)
+			sendButton:SetNormalAtlas("RedButton-Expand")
+			sendButton:SetPushedAtlas("RedButton-Expand-Pressed")
+			sendButton:SetDisabledAtlas("RedButton-Expand-Disabled")
+			sendButton:SetHighlightAtlas("RedButton-Highlight", "ADD")
+		else
+			sendButton:SetFrameLevel(defaultLevel + 1)
+			sendButton:SetSize(32, 32)
+			sendButton:SetPoint("RIGHT", closeButton, "LEFT", 12, 0)
+			sendButton:SetHitRectInsets(5, 5, 5, 5)
+			sendButton:SetNormalTexture("Interface\\Buttons\\UI-Panel-BiggerButton-Up")
+			sendButton:SetPushedTexture("Interface\\Buttons\\UI-Panel-BiggerButton-Down")
+			sendButton:SetDisabledTexture("Interface\\Buttons\\UI-Panel-BiggerButton-Disabled")
+			sendButton:SetHighlightTexture("Interface\\Buttons\\UI-Panel-MinimizeButton-Highlight", "ADD")
+		end
+		sendButton:SetScript("OnClick", function()
+			local eo = currentSackContents and currentSackContents[currentErrorIndex]
+			if eo and eo.session then
+				showSendPopup(eo.session)
+				window:Hide()
+			end
+		end)
+		sendButton:SetScript("OnEnter", function(self)
+			GameTooltip:SetOwner(self, "ANCHOR_TOP")
+			GameTooltip:SetText(L["Send bugs"])
+			GameTooltip:Show()
+		end)
+		sendButton:SetScript("OnLeave", function(self)
+			if GameTooltip:IsOwned(self) then
+				GameTooltip:Hide()
+			end
+		end)
 	end
 
 	if isModern then
 		countLabel = window.TitleContainer:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-		countLabel:SetPoint("RIGHT", window.CloseButton, "LEFT", -5, 0)
+		countLabel:SetPoint("RIGHT", sendButton or window.CloseButton, "LEFT", -5, 0)
 	else
 		countLabel = window:CreateFontString(nil, "ARTWORK", "GameFontNormal")
 		countLabel:SetPoint("TOPRIGHT", titlebg, -6, -3)
@@ -432,7 +479,7 @@ local function createBugSack()
 	if isModern then
 		sessionLabel = CreateFrame("Button", nil, window.TitleContainer)
 		sessionLabel:SetPoint("TOPLEFT", window.TitleContainer, "TOPLEFT", 40, isRetail and -2 or 0)
-		sessionLabel:SetPoint("BOTTOMRIGHT", window.TitleContainer, "BOTTOMRIGHT", -60, 0)
+		sessionLabel:SetPoint("BOTTOMRIGHT", window.TitleContainer, "BOTTOMRIGHT", sendButton and -105 or -60, 0)
 	else
 		sessionLabel = CreateFrame("Button", nil, window)
 		sessionLabel:SetPoint("TOPLEFT", titlebg, 6, -1)
@@ -485,7 +532,7 @@ local function createBugSack()
 	if isModern then
 		searchBox = CreateFrame("EditBox", nil, window.TitleContainer)
 		searchBox:SetPoint("TOPLEFT", searchLabel, "TOPRIGHT", 6, 1)
-		searchBox:SetPoint("BOTTOMRIGHT", window.TitleContainer, "BOTTOMRIGHT", -60, 0)
+		searchBox:SetPoint("BOTTOMRIGHT", window.TitleContainer, "BOTTOMRIGHT", sendButton and -105 or -60, 0)
 	else
 		searchBox = CreateFrame("EditBox", nil, window, "BackdropTemplate")
 		searchBox:SetPoint("TOPLEFT", searchLabel, "TOPRIGHT", 6, 1)
@@ -553,20 +600,15 @@ local function createBugSack()
 		updateSackDisplay()
 	end)
 
-	if addon.Serialize then
-		sendButton = CreateFrame("Button", "BugSackSendButton", window, isModern and "SharedButtonTemplate" or "UIPanelButtonTemplate")
-		sendButton:SetPoint("LEFT", prevButton, "RIGHT")
-		sendButton:SetPoint("RIGHT", nextButton, "LEFT")
-		sendButton:SetHeight(40)
-		sendButton:SetText(L["Send bugs"])
-		sendButton:SetScript("OnClick", function()
-			local eo = currentSackContents and currentSackContents[currentErrorIndex]
-			if eo and eo.session then
-				showSendPopup(eo.session)
-				window:Hide()
-			end
-		end)
-	end
+	highlightButton = CreateFrame("Button", "BugSackHighlightButton", window, isModern and "SharedButtonTemplate" or "UIPanelButtonTemplate")
+	highlightButton:SetPoint("LEFT", prevButton, "RIGHT")
+	highlightButton:SetPoint("RIGHT", nextButton, "LEFT")
+	highlightButton:SetHeight(40)
+	highlightButton:SetText(L.highlight)
+	highlightButton:SetScript("OnClick", function()
+		textArea:SetFocus()
+		textArea:HighlightText()
+	end)
 
 	wipeButton = CreateFrame("Button", "BugSackWipeButton", window, isModern and "SharedButtonTemplate" or "UIPanelButtonTemplate")
 	wipeButton:SetPoint("LEFT", prevButton, "RIGHT")
