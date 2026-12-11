@@ -155,120 +155,230 @@ function addon:Reset()
 	print(L["All stored bugs have been exterminated painfully."])
 end
 
--- Sends the current session errors to another player using AceComm-3.0
-function addon:SendBugsToUser(player, session)
-	if type(player) ~= "string" then
-		error(L["Player needs to be a valid name."])
-	end
-	player = player:trim()
-	if strlenutf8(player) < 2 then
-		error(L["Player needs to be a valid name."])
-	end
-	if not self.Serialize then
-		return
-	end
-
-	local errors = type(session) == "table" and session or self:GetErrors(session)
-	if not errors or #errors == 0 then
-		return
-	end
-	local sz = self:Serialize(errors)
-	self:SendCommMessage("BugSack", sz, "WHISPER", player, "BULK")
-
-	print(L["%d bugs have been sent to %s. He must have BugSack to be able to examine them."]:format(#errors, player))
-end
-
-function addon:OnBugComm(prefix, message, _, sender)
-	if prefix ~= "BugSack" or not self.Deserialize then
-		return
-	end
-
-	local good, deSz = self:Deserialize(message)
-	if not good then
-		print(L["Failure to deserialize incoming data from %s."]:format(sender))
-		return
-	end
-
-	-- Store recieved errors in the current session database with a source set to the sender
-	local s = BugGrabber:GetSessionId()
-	for i, err in next, deSz do
-		err.source = sender
-		err.session = s
-		BugGrabber:StoreError(err)
-	end
-
-	print(L["You've received %d bugs from %s."]:format(#deSz, sender))
-
-	wipe(deSz)
-	deSz = nil
-end
-
---[[
-
+local CHAT_MSG_ADDON
 do
-	local commFormat = "1#%s#%s"
-	local function transmit(command, target, argument)
-		SendAddonMessage("BugGrabber", commFormat:format(command, argument), "WHISPER", target)
-	end
+	local CHUNK_DATA_SIZE = 240
+	local SEND_INTERVAL_SECONDS = 0.1
+	local THROTTLE_RETRY_SECONDS = 0.5
+	local MAX_RECEIVE_CHUNKS = 2000
+	local RECEIVE_TIMEOUT_SECONDS = 60
 
-	local retrievedErrors = {}
-	function addon:GetErrorByPlayerAndID(player, id)
-		if player == playerName then return self:GetErrorByID(id) end
-		-- This error was linked by someone else, we need to retrieve it from them
-		-- using the addon communication channel.
-		if retrievedErrors[id] then return retrievedErrors[id] end
-		transmit("FETCH", player, id)
-		print(L.ERROR_INCOMING:format(id, player))
-	end
+	local SEND_RESULT_SUCCESS = Enum.SendAddonMessageResult.Success
+	local SEND_RESULT_ADDON_THROTTLE = Enum.SendAddonMessageResult.AddonMessageThrottle
+	local SEND_RESULT_CHANNEL_THROTTLE = Enum.SendAddonMessageResult.ChannelThrottle
+	local COMPRESSION_METHOD_DEFLATE = Enum.CompressionMethod.Deflate
+	local COMPRESSION_LEVEL_SIZE = Enum.CompressionLevel.OptimizeForSize
 
-	local fakeAddon, comm, serializer = nil, nil, nil
-	local function commBugCatcher(prefix, message, distribution, sender)
-		local good, deSz = fakeAddon:Deserialize(message)
-		if not good then
-			print("damnit")
+	local SendAddonMessage = C_ChatInfo.SendAddonMessage
+	local SerializeCBOR = C_EncodingUtil.SerializeCBOR
+	local DeserializeCBOR = C_EncodingUtil.DeserializeCBOR
+	local CompressString = C_EncodingUtil.CompressString
+	local DecompressString = C_EncodingUtil.DecompressString
+	local EncodeBase64 = C_EncodingUtil.EncodeBase64
+	local DecodeBase64 = C_EncodingUtil.DecodeBase64
+	local Ambiguate = Ambiguate
+	local After = C_Timer.After
+
+	local sendQueue = {}
+	local isSending = false
+	local nextTransferId = time() % 9000
+	local incomingTransfers = {}
+
+	local function processSendQueue()
+		local transfer = sendQueue[1]
+		if not transfer then
+			isSending = false
 			return
 		end
-		retrievedErrors[deSz.originalId] = deSz
 
-	end
-	local function hasTransmitFacilities()
-		if fakeAddon then return true end
-		if not serializer then serializer = LibStub("AceSerializer-3.0", true) end
-		if not comm then comm = LibStub("AceComm-3.0", true) end
-		if comm and serializer then
-			fakeAddon = {}
-			comm:Embed(fakeAddon)
-			serializer:Embed(fakeAddon)
-			fakeAddon:RegisterComm("BGBug", commBugCatcher)
-			return true
-		end
-	end
-
-	function frame:CHAT_MSG_ADDON(event, prefix, message, distribution, sender)
-		if prefix ~= "BugGrabber" then return end
-		local version, command, argument = strsplit("#", message)
-		if tonumber(version) ~= 1 or not command then return end
-		if command == "FETCH" then
-			local errorObject = addon:GetErrorByID(argument)
-			if errorObject then
-				if hasTransmitFacilities() then
-					errorObject.originalId = argument
-					local sz = fakeAddon:Serialize(errorObject)
-					fakeAddon:SendCommMessage("BGBug", sz, "WHISPER", sender, "BULK")
-				else
-					-- We can only transmit a gimped and sanitized message
-					transmit("BUG", sender, errorObject.message:sub(1, 240):gsub("#", ""))
+		local chunk = transfer.chunks[transfer.index]
+		local result = SendAddonMessage("BugSack", chunk, "WHISPER", transfer.target)
+		if result == SEND_RESULT_SUCCESS then
+			transfer.index = transfer.index + 1
+			if transfer.index > #transfer.chunks then
+				table.remove(sendQueue, 1)
+				local sentMessage = L["%d bugs have been sent to %s. He must have BugSack to be able to examine them."]:format(
+					transfer.count, transfer.target
+				)
+				print(sentMessage)
+				if not sendQueue[1] then
+					isSending = false
+					return
 				end
-			else
-				transmit("FAIL", sender, argument)
 			end
-		elseif command == "FAIL" then
-			print(L.ERROR_FAILED_FETCH:format(argument, sender))
-		elseif command == "BUG" then
-			print(L.CRIPPLED_ERROR:format(sender, argument))
+			After(SEND_INTERVAL_SECONDS, processSendQueue)
+		elseif result == SEND_RESULT_ADDON_THROTTLE or result == SEND_RESULT_CHANNEL_THROTTLE then
+			After(THROTTLE_RETRY_SECONDS, processSendQueue)
+		else
+			table.remove(sendQueue, 1)
+			if sendQueue[1] then
+				After(SEND_INTERVAL_SECONDS, processSendQueue)
+			else
+				isSending = false
+			end
 		end
 	end
-end]]
+
+	function addon:SendBugsToUser(player, session)
+		if type(player) ~= "string" then
+			error(L["Player needs to be a valid name."])
+		end
+		player = player:trim()
+		if strlenutf8(player) < 2 then
+			error(L["Player needs to be a valid name."])
+		end
+
+		local errors = type(session) == "table" and session or self:GetErrors(session)
+		if not errors or #errors == 0 then
+			return
+		end
+
+		local payload = {}
+		for i = 1, #errors do
+			local err = errors[i]
+			payload[i] = {
+				message = err.message,
+				stack = err.stack,
+				locals = err.locals,
+				counter = err.counter,
+				time = err.time,
+			}
+		end
+
+		local serializeOk, serialized = pcall(SerializeCBOR, payload)
+		if not serializeOk or not serialized or serialized == "" then
+			return
+		end
+		local compressed = CompressString(serialized, COMPRESSION_METHOD_DEFLATE, COMPRESSION_LEVEL_SIZE)
+		if not compressed or compressed == "" then
+			return
+		end
+		local encoded = EncodeBase64(compressed)
+		if not encoded or encoded == "" then
+			return
+		end
+
+		nextTransferId = (nextTransferId % 9999) + 1
+		local totalLength = #encoded
+		local totalChunks = math.ceil(totalLength / CHUNK_DATA_SIZE)
+		local chunks = {}
+		for chunkIndex = 1, totalChunks do
+			local startOffset = (chunkIndex - 1) * CHUNK_DATA_SIZE + 1
+			local endOffset = chunkIndex * CHUNK_DATA_SIZE
+			local chunkData = encoded:sub(startOffset, endOffset)
+			chunks[chunkIndex] = ("%d:%d:%d:%s"):format(nextTransferId, chunkIndex, totalChunks, chunkData)
+		end
+
+		sendQueue[#sendQueue + 1] = {
+			target = player,
+			count = #payload,
+			chunks = chunks,
+			index = 1,
+		}
+		if not isSending then
+			isSending = true
+			processSendQueue()
+		end
+	end
+
+	local function receivePayload(sender, encodedPayload)
+		local decodeOk, decoded = pcall(DecodeBase64, encodedPayload)
+		if not decodeOk or not decoded then
+			local failMessage = L["Failure to deserialize incoming data from %s."]:format(sender)
+			print(failMessage)
+			return
+		end
+		local decompressOk, decompressed = pcall(DecompressString, decoded, COMPRESSION_METHOD_DEFLATE)
+		if not decompressOk or not decompressed then
+			local failMessage = L["Failure to deserialize incoming data from %s."]:format(sender)
+			print(failMessage)
+			return
+		end
+		local deserializeOk, errors = pcall(DeserializeCBOR, decompressed)
+		if not deserializeOk or type(errors) ~= "table" then
+			local failMessage = L["Failure to deserialize incoming data from %s."]:format(sender)
+			print(failMessage)
+			return
+		end
+
+		local sessionId = BugGrabber:GetSessionId()
+		local storedCount = 0
+		for _, err in next, errors do
+			if type(err) == "table" and type(err.message) == "string" then
+				BugGrabber:StoreError({
+					message = err.message,
+					stack = type(err.stack) == "string" and err.stack or nil,
+					locals = type(err.locals) == "string" and err.locals or nil,
+					counter = type(err.counter) == "number" and err.counter or nil,
+					time = type(err.time) == "number" and err.time or nil,
+					source = sender,
+					session = sessionId,
+				})
+				storedCount = storedCount + 1
+			end
+		end
+
+		if storedCount > 0 then
+			addon:UpdateDisplay()
+			local receivedMessage = L["You've received %d bugs from %s."]:format(storedCount, sender)
+			print(receivedMessage)
+		else
+			local failMessage = L["Failure to deserialize incoming data from %s."]:format(sender)
+			print(failMessage)
+		end
+	end
+
+	function CHAT_MSG_ADDON(_, _, prefix, message, channel, sender)
+		if prefix ~= "BugSack" or channel ~= "WHISPER" then
+			return
+		end
+
+		local transferIdText, chunkIndexText, totalChunksText, chunkData = message:match("^(%d+):(%d+):(%d+):(.+)$")
+		local transferId = tonumber(transferIdText)
+		local chunkIndex = tonumber(chunkIndexText)
+		local totalChunks = tonumber(totalChunksText)
+		if not transferId or not chunkIndex or not totalChunks or not chunkData then
+			return
+		end
+		if totalChunks < 1 or totalChunks > MAX_RECEIVE_CHUNKS or chunkIndex < 1 or chunkIndex > totalChunks then
+			return
+		end
+
+		sender = Ambiguate(sender, "none")
+		if totalChunks == 1 then
+			incomingTransfers[sender] = nil
+			receivePayload(sender, chunkData)
+			return
+		end
+
+		local now = time()
+		local transfer = incomingTransfers[sender]
+		if not transfer or transfer.id ~= transferId or transfer.totalChunks ~= totalChunks
+			or (now - transfer.lastUpdated) > RECEIVE_TIMEOUT_SECONDS
+		then
+			transfer = {
+				id = transferId,
+				totalChunks = totalChunks,
+				receivedCount = 0,
+				lastUpdated = now,
+				chunks = {},
+			}
+			incomingTransfers[sender] = transfer
+		end
+
+		if not transfer.chunks[chunkIndex] then
+			transfer.chunks[chunkIndex] = chunkData
+			transfer.receivedCount = transfer.receivedCount + 1
+		end
+		transfer.lastUpdated = now
+
+		if transfer.receivedCount == totalChunks then
+			incomingTransfers[sender] = nil
+			local fullPayload = table.concat(transfer.chunks)
+			receivePayload(sender, fullPayload)
+		end
+	end
+end
 
 -----------------------------------------------------------------------
 -- Initialize
@@ -279,15 +389,6 @@ do
 		addon:OpenSack()
 	end
 	SLASH_BugSack1 = "/bugsack"
-
-	local ac = LibStub("AceComm-3.0", true)
-	if ac then
-		ac:Embed(addon)
-	end
-	local as = LibStub("AceSerializer-3.0", true)
-	if as then
-		as:Embed(addon)
-	end
 
 	if type(BugSackDB) ~= "table" then
 		BugSackDB = {}
@@ -337,11 +438,9 @@ do
 	initFrame:SetScript("OnEvent", function(self, event, name)
 		if name == addonName then
 			self:UnregisterEvent(event)
-			self:SetScript("OnEvent", nil)
-
-			if addon.RegisterComm then
-				addon:RegisterComm("BugSack", "OnBugComm")
-			end
+			self:SetScript("OnEvent", CHAT_MSG_ADDON)
+			self:RegisterEvent("CHAT_MSG_ADDON")
+			C_ChatInfo.RegisterAddonMessagePrefix("BugSack")
 
 			-- Set up our error event handler
 			EventRegistry:RegisterCallback("BugGrabber.BugGrabbed", onError, {})

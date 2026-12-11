@@ -60,9 +60,7 @@ local function updateSackDisplay(forceRefresh)
 	if searchBox then
 		searchBox:SetShown(not isOptions)
 	end
-	if sendButton then
-		sendButton:SetShown(not isOptions)
-	end
+	sendButton:SetShown(not isOptions)
 	wipeButton:SetShown(isOptions)
 	if isOptions then
 		if searchText ~= "" then
@@ -187,9 +185,7 @@ local function updateSackDisplay(forceRefresh)
 			prevButton:Enable()
 		end
 		highlightButton:Enable()
-		if sendButton then
-			sendButton:Enable()
-		end
+		sendButton:Enable()
 	else
 		countLabel:ClearText()
 		if currentSackSession == BugGrabber:GetSessionId() then
@@ -201,9 +197,7 @@ local function updateSackDisplay(forceRefresh)
 		nextButton:Disable()
 		prevButton:Disable()
 		highlightButton:Disable()
-		if sendButton then
-			sendButton:Disable()
-		end
+		sendButton:Disable()
 	end
 end
 hooksecurefunc(addon, "UpdateDisplay", function()
@@ -383,7 +377,7 @@ local function createBugSack()
 		titlebg = window:CreateTexture(nil, "BORDER")
 		titlebg:SetTexture(251966) --"Interface\\PaperDollInfoFrame\\UI-GearManager-Title-Background"
 		titlebg:SetPoint("TOPLEFT", 9, -6)
-		titlebg:SetPoint("BOTTOMRIGHT", window, "TOPRIGHT", addon.Serialize and -48 or -28, -24)
+		titlebg:SetPoint("BOTTOMRIGHT", window, "TOPRIGHT", -48, -24)
 
 		local dialogbg = window:CreateTexture(nil, "BACKGROUND")
 		dialogbg:SetTexture(136548) --"Interface\\PaperDollInfoFrame\\UI-Character-CharacterTab-L1"
@@ -453,53 +447,51 @@ local function createBugSack()
 		closeButton:SetScript("OnClick", addon.CloseSack)
 	end
 
-	if addon.Serialize then
-		sendButton = CreateFrame("Button", "BugSackSendButton", window)
-		if isModern then
-			local closeLevel = window.CloseButton:GetFrameLevel()
-			sendButton:SetFrameLevel(closeLevel)
-			local w, h = window.CloseButton:GetSize()
-			sendButton:SetSize(w, h)
-			sendButton:SetPoint("RIGHT", window.CloseButton, "LEFT", -1, 0)
-			sendButton:SetNormalAtlas("RedButton-Expand")
-			sendButton:SetPushedAtlas("RedButton-Expand-Pressed")
-			sendButton:SetDisabledAtlas("RedButton-Expand-Disabled")
-			sendButton:SetHighlightAtlas("RedButton-Highlight", "ADD")
-		else
-			sendButton:SetFrameLevel(defaultLevel + 1)
-			sendButton:SetSize(32, 32)
-			sendButton:SetPoint("RIGHT", closeButton, "LEFT", 12, 0)
-			sendButton:SetHitRectInsets(5, 5, 5, 5)
-			sendButton:SetNormalTexture("Interface\\Buttons\\UI-Panel-BiggerButton-Up")
-			sendButton:SetPushedTexture("Interface\\Buttons\\UI-Panel-BiggerButton-Down")
-			sendButton:SetDisabledTexture("Interface\\Buttons\\UI-Panel-BiggerButton-Disabled")
-			sendButton:SetHighlightTexture("Interface\\Buttons\\UI-Panel-MinimizeButton-Highlight", "ADD")
-		end
-		sendButton:SetScript("OnClick", function()
-			if searchText ~= "" then
-				if currentSackContents and #currentSackContents > 0 then
-					showSendPopup(nil, currentSackContents)
-					window:Hide()
-				end
-			else
-				local eo = currentSackContents and currentSackContents[currentErrorIndex]
-				if eo and eo.session then
-					showSendPopup(eo.session)
-					window:Hide()
-				end
-			end
-		end)
-		sendButton:SetScript("OnEnter", function(self)
-			GameTooltip:SetOwner(self, "ANCHOR_TOP")
-			GameTooltip:SetText(L["Send bugs"])
-			GameTooltip:Show()
-		end)
-		sendButton:SetScript("OnLeave", function(self)
-			if GameTooltip:IsOwned(self) then
-				GameTooltip:Hide()
-			end
-		end)
+	sendButton = CreateFrame("Button", "BugSackSendButton", window)
+	if isModern then
+		local closeLevel = window.CloseButton:GetFrameLevel()
+		sendButton:SetFrameLevel(closeLevel)
+		local w, h = window.CloseButton:GetSize()
+		sendButton:SetSize(w, h)
+		sendButton:SetPoint("RIGHT", window.CloseButton, "LEFT", -1, 0)
+		sendButton:SetNormalAtlas("RedButton-Expand")
+		sendButton:SetPushedAtlas("RedButton-Expand-Pressed")
+		sendButton:SetDisabledAtlas("RedButton-Expand-Disabled")
+		sendButton:SetHighlightAtlas("RedButton-Highlight", "ADD")
+	else
+		sendButton:SetFrameLevel(defaultLevel + 1)
+		sendButton:SetSize(32, 32)
+		sendButton:SetPoint("RIGHT", closeButton, "LEFT", 12, 0)
+		sendButton:SetHitRectInsets(5, 5, 5, 5)
+		sendButton:SetNormalTexture("Interface\\Buttons\\UI-Panel-BiggerButton-Up")
+		sendButton:SetPushedTexture("Interface\\Buttons\\UI-Panel-BiggerButton-Down")
+		sendButton:SetDisabledTexture("Interface\\Buttons\\UI-Panel-BiggerButton-Disabled")
+		sendButton:SetHighlightTexture("Interface\\Buttons\\UI-Panel-MinimizeButton-Highlight", "ADD")
 	end
+	sendButton:SetScript("OnClick", function()
+		if searchText ~= "" then
+			if currentSackContents and #currentSackContents > 0 then
+				showSendPopup(nil, currentSackContents)
+				window:Hide()
+			end
+		else
+			local eo = currentSackContents and currentSackContents[currentErrorIndex]
+			if eo and eo.session then
+				showSendPopup(eo.session)
+				window:Hide()
+			end
+		end
+	end)
+	sendButton:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_TOP")
+		GameTooltip:SetText(L["Send bugs"])
+		GameTooltip:Show()
+	end)
+	sendButton:SetScript("OnLeave", function(self)
+		if GameTooltip:IsOwned(self) then
+			GameTooltip:Hide()
+		end
+	end)
 
 	if isModern then
 		if FoldCase then
@@ -509,14 +501,14 @@ local function createBugSack()
 			searchBox.Right:SetHeight(16)
 			searchBox.Middle:SetHeight(16)
 			searchBox.searchIcon:SetPoint("LEFT", 1, 0)
-			searchBox:SetPoint("RIGHT", sendButton or window.CloseButton, "LEFT", -6, 0)
+			searchBox:SetPoint("RIGHT", sendButton, "LEFT", -6, 0)
 		end
 
 		countLabel = window.TitleContainer:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 		if searchBox then
 			countLabel:SetPoint("RIGHT", searchBox, "LEFT", -11, 0)
 		else
-			countLabel:SetPoint("RIGHT", sendButton or window.CloseButton, "LEFT", -5, 0)
+			countLabel:SetPoint("RIGHT", sendButton, "LEFT", -5, 0)
 		end
 
 		sessionLabel = window.TitleContainer:CreateFontString(nil, "OVERLAY", "GameFontNormalLeft")
