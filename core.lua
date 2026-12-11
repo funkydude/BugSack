@@ -168,7 +168,7 @@ function addon:SendBugsToUser(player, session)
 		return
 	end
 
-	local errors = self:GetErrors(session)
+	local errors = type(session) == "table" and session or self:GetErrors(session)
 	if not errors or #errors == 0 then
 		return
 	end

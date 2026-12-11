@@ -6,14 +6,15 @@ local L = addon.L
 local isRetail = addon.isRetail
 local isForever = addon.isForever
 local isModern = isRetail and true or isForever and true or false
+local FoldCase = C_Intl and C_Intl.FoldCase
 
 -- The sack
 local window = nil
 
 -- What state is the sack in?
 local state = "BugSackTabAll"
-local searchResults = {}
-local searchThrough = nil
+local searchText = ""
+local searchCache = {}
 
 -- Frame state variables
 local currentErrorIndex = nil -- Index of the error in the currentSackContents currently shown
@@ -26,7 +27,7 @@ local tabs = nil
 local countLabel, sessionLabel, textArea = nil, nil, nil
 local scrollArea, optionsFrame, wipeButton = nil, nil, nil
 local nextButton, prevButton, sendButton, highlightButton = nil, nil, nil, nil
-local searchLabel, searchBox = nil, nil
+local searchBox = nil
 
 local sessionFormat = "%s - |cffff4411%s|r - |cff44ff44%d|r" -- <date> - <sent by> - <session id>
 local countFormat = "%d/%d" -- 1/10
@@ -56,14 +57,22 @@ local function updateSackDisplay(forceRefresh)
 	nextButton:SetShown(not isOptions)
 	prevButton:SetShown(not isOptions)
 	highlightButton:SetShown(not isOptions)
+	if searchBox then
+		searchBox:SetShown(not isOptions)
+	end
 	if sendButton then
 		sendButton:SetShown(not isOptions)
 	end
 	wipeButton:SetShown(isOptions)
 	if isOptions then
+		if searchText ~= "" then
+			searchText = ""
+			searchBox:ClearFocus()
+			searchBox:SetText("")
+		end
 		wipeButton:SetEnabled(#addon:GetErrors() > 0)
 		sessionLabel:SetText(addonName .. " " .. OPTIONS)
-		countLabel:SetText()
+		countLabel:ClearText()
 		return
 	end
 
@@ -74,20 +83,55 @@ local function updateSackDisplay(forceRefresh)
 		currentErrorObject = currentSackContents and currentSackContents[currentErrorIndex]
 	end
 
+	local errors
 	if state == "BugSackTabAll" then
-		currentSackContents = addon:GetErrors()
+		errors = addon:GetErrors()
 		currentSackSession = BugGrabber:GetSessionId()
 	elseif state == "BugSackTabSession" then
 		local s = BugGrabber:GetSessionId()
-		currentSackContents = addon:GetErrors(s)
+		errors = addon:GetErrors(s)
 		currentSackSession = s
 	elseif state == "BugSackTabLast" then
 		local s = BugGrabber:GetSessionId() - 1
-		currentSackContents = addon:GetErrors(s)
+		errors = addon:GetErrors(s)
 		currentSackSession = s
-	elseif state == "BugSackSearch" then
-		currentSackSession = -1
-		currentSackContents = searchResults
+	end
+
+	if FoldCase and searchText ~= "" then
+		local foldedSearch = FoldCase(searchText) or searchText:lower()
+		local terms = {}
+		for word in foldedSearch:gmatch("%S+") do
+			terms[#terms + 1] = word
+		end
+		local numTerms = #terms
+		if numTerms > 0 then
+			local filtered = {}
+			for i = 1, #errors do
+				local err = errors[i]
+				local foldedError = searchCache[err]
+				if not foldedError then
+					local errorText = (err.message or "") .. "\n" .. (err.stack or "") .. "\n"
+						.. (err.locals or "") .. "\n" .. (err.source or "")
+					foldedError = FoldCase(errorText) or errorText:lower()
+					searchCache[err] = foldedError
+				end
+				local matched = true
+				for j = 1, numTerms do
+					if not foldedError:find(terms[j], 1, true) then
+						matched = false
+						break
+					end
+				end
+				if matched then
+					filtered[#filtered + 1] = err
+				end
+			end
+			currentSackContents = filtered
+		else
+			currentSackContents = errors
+		end
+	else
+		currentSackContents = errors
 	end
 
 	local size = #currentSackContents
@@ -112,9 +156,7 @@ local function updateSackDisplay(forceRefresh)
 	end
 	if not eo then
 		eo = currentSackContents[size]
-	end
-	if currentSackSession == -1 and eo then
-		currentSackSession = eo.session
+		currentErrorIndex = size
 	end
 
 	if size > 0 then
@@ -149,13 +191,13 @@ local function updateSackDisplay(forceRefresh)
 			sendButton:Enable()
 		end
 	else
-		countLabel:SetText()
+		countLabel:ClearText()
 		if currentSackSession == BugGrabber:GetSessionId() then
 			sessionLabel:SetText(("%s (%d)"):format(L["Today"], BugGrabber:GetSessionId()))
 		else
 			sessionLabel:SetText(("%d"):format(currentSackSession))
 		end
-		textArea:SetText(L["You have no bugs, yay!"])
+		textArea:SetText(searchText ~= "" and SETTINGS_SEARCH_NOTHING_FOUND or L["You have no bugs, yay!"])
 		nextButton:Disable()
 		prevButton:Disable()
 		highlightButton:Disable()
@@ -168,6 +210,9 @@ hooksecurefunc(addon, "UpdateDisplay", function()
 	if not window or not window:IsShown() then
 		return
 	end
+	if next(searchCache) then
+		searchCache = {}
+	end
 	-- can't just hook it right in because it would pass |self| as forceRefresh
 	local forceRefresh = currentErrorIndex and currentSackContents and currentErrorIndex == #currentSackContents
 	updateSackDisplay(forceRefresh)
@@ -175,52 +220,19 @@ end)
 
 -- Only invoked when actually clicking a tab
 local function setActiveMethod(tab)
-	searchLabel:Hide()
-	searchBox:Hide()
-	sessionLabel:Show()
-	wipe(searchResults)
-	--[[if searchThrough then
-		wipe(searchThrough)
-		searchThrough = nil
-	end]]
-
+	if searchBox then
+		searchText = ""
+		searchBox:ClearFocus()
+		searchBox:SetText("")
+	end
 	state = type(tab) == "table" and tab:GetName() or tab
-	updateSackDisplay(true)
-end
-
-local function clearSearch()
-	setActiveMethod("BugSackTabAll")
-end
-
-local function filterSack(editbox)
-	for i, t in next, tabs do
-		PanelTemplates_DeselectTab(t)
-	end
-	wipe(searchResults)
-
-	local text = editbox:GetText()
-	-- If there's no text in the box, we reset to all bugs so the search can start over
-	if not searchThrough or not text or text:trim():len() == 0 then
-		state = "BugSackTabAll"
-	else
-		for i, err in next, searchThrough do
-			if err.message and err.message:find(text, nil, true) then
-				searchResults[#searchResults + 1] = err
-			elseif err.stack and err.stack:find(text, nil, true) then
-				searchResults[#searchResults + 1] = err
-			elseif err.locals and err.locals:find(text, nil, true) then
-				searchResults[#searchResults + 1] = err
-			end
-		end
-		state = "BugSackSearch"
-	end
 	updateSackDisplay(true)
 end
 
 local showSendPopup
 do
-	local sendPopup, sendText, sendEditBox, sendConfirmButton, sendSession
-	function showSendPopup(session)
+	local sendPopup, sendText, sendEditBox, sendConfirmButton, sendSession, sendErrors
+	function showSendPopup(session, errors)
 		if not sendPopup then
 			sendPopup = isModern and CreateFrame("Frame", nil, UIParent, "PortraitFrameTexturedBaseTemplate") or CreateFrame("Frame", nil, UIParent)
 			sendPopup:Hide()
@@ -267,9 +279,9 @@ do
 			sendConfirmButton:SetText(L["Send"])
 			sendConfirmButton:SetScript("OnClick", function()
 				local recipient = sendEditBox:GetText()
-				local sessionId = sendSession
+				local sessionOrErrors = sendErrors or sendSession
 				sendPopup:Hide()
-				addon:SendBugsToUser(recipient, sessionId)
+				addon:SendBugsToUser(recipient, sessionOrErrors)
 			end)
 
 			local closeButton = CreateFrame("Button", nil, sendPopup, buttonTemplate)
@@ -301,11 +313,18 @@ do
 				sendEditBox:ClearFocus()
 				sendEditBox:SetText("")
 				sendSession = nil
+				sendErrors = nil
 			end)
 		end
 
 		sendSession = session
-		local msg = L["Send all bugs from the currently viewed session (%d) in the sack to the player specified below."]:format(session)
+		sendErrors = errors
+		local msg
+		if errors then
+			msg = L.sendFiltered:format(#errors)
+		else
+			msg = L["Send all bugs from the currently viewed session (%d) in the sack to the player specified below."]:format(session)
+		end
 		sendText:SetText(msg)
 		sendEditBox:SetText("")
 		sendConfirmButton:Disable()
@@ -343,7 +362,16 @@ local function createBugSack()
 	window:SetScript("OnShow", function()
 		PlaySound(844) -- SOUNDKIT.IG_QUEST_LOG_OPEN
 	end)
-	window:SetScript("OnHide", function()
+	window:SetScript("OnHide", function(self)
+		self:StopMovingOrSizing()
+		if searchBox then
+			searchText = ""
+			if next(searchCache) then
+				searchCache = {}
+			end
+			searchBox:ClearFocus()
+			searchBox:SetText("")
+		end
 		currentErrorObject = nil
 		currentSackSession = nil
 		currentSackContents = nil
@@ -448,10 +476,17 @@ local function createBugSack()
 			sendButton:SetHighlightTexture("Interface\\Buttons\\UI-Panel-MinimizeButton-Highlight", "ADD")
 		end
 		sendButton:SetScript("OnClick", function()
-			local eo = currentSackContents and currentSackContents[currentErrorIndex]
-			if eo and eo.session then
-				showSendPopup(eo.session)
-				window:Hide()
+			if searchText ~= "" then
+				if currentSackContents and #currentSackContents > 0 then
+					showSendPopup(nil, currentSackContents)
+					window:Hide()
+				end
+			else
+				local eo = currentSackContents and currentSackContents[currentErrorIndex]
+				if eo and eo.session then
+					showSendPopup(eo.session)
+					window:Hide()
+				end
 			end
 		end)
 		sendButton:SetScript("OnEnter", function(self)
@@ -467,100 +502,62 @@ local function createBugSack()
 	end
 
 	if isModern then
+		if FoldCase then
+			searchBox = CreateFrame("EditBox", nil, window.TitleContainer, "SearchBoxTemplate")
+			searchBox:SetSize(200, 16)
+			searchBox.Left:SetHeight(16)
+			searchBox.Right:SetHeight(16)
+			searchBox.Middle:SetHeight(16)
+			searchBox.searchIcon:SetPoint("LEFT", 1, 0)
+			searchBox:SetPoint("RIGHT", sendButton or window.CloseButton, "LEFT", -6, 0)
+		end
+
 		countLabel = window.TitleContainer:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-		countLabel:SetPoint("RIGHT", sendButton or window.CloseButton, "LEFT", -5, 0)
+		if searchBox then
+			countLabel:SetPoint("RIGHT", searchBox, "LEFT", -11, 0)
+		else
+			countLabel:SetPoint("RIGHT", sendButton or window.CloseButton, "LEFT", -5, 0)
+		end
+
+		sessionLabel = window.TitleContainer:CreateFontString(nil, "OVERLAY", "GameFontNormalLeft")
+		sessionLabel:SetPoint("LEFT", window.TitleContainer, "LEFT", 40, isRetail and -1 or 0)
+		sessionLabel:SetPoint("RIGHT", countLabel, "LEFT", -8, 0)
 	else
+		if FoldCase then
+			searchBox = CreateFrame("EditBox", nil, window, "SearchBoxTemplate")
+			searchBox:SetFrameLevel(defaultLevel + 1)
+			searchBox:SetSize(180, 20)
+			searchBox:SetPoint("RIGHT", titlebg, "RIGHT", -4, 0)
+		end
+
 		countLabel = window:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-		countLabel:SetPoint("TOPRIGHT", titlebg, -6, -3)
+		if searchBox then
+			countLabel:SetPoint("RIGHT", searchBox, "LEFT", -11, 0)
+		else
+			countLabel:SetPoint("RIGHT", titlebg, "RIGHT", -6, 0)
+		end
+
+		sessionLabel = window:CreateFontString(nil, "ARTWORK", "GameFontNormalLeft")
+		sessionLabel:SetPoint("LEFT", titlebg, "LEFT", 6, 0)
+		sessionLabel:SetPoint("RIGHT", countLabel, "LEFT", -8, 0)
 	end
 	countLabel:SetJustifyH("RIGHT")
 	countLabel:SetTextColor(1, 1, 1, 1)
+	sessionLabel:SetWordWrap(false)
 
-	if isModern then
-		sessionLabel = CreateFrame("Button", nil, window.TitleContainer)
-		sessionLabel:SetPoint("TOPLEFT", window.TitleContainer, "TOPLEFT", 40, isRetail and -2 or 0)
-		sessionLabel:SetPoint("BOTTOMRIGHT", window.TitleContainer, "BOTTOMRIGHT", sendButton and -105 or -60, 0)
-	else
-		sessionLabel = CreateFrame("Button", nil, window)
-		sessionLabel:SetPoint("TOPLEFT", titlebg, 6, -1)
-		sessionLabel:SetPoint("BOTTOMRIGHT", titlebg, "BOTTOMRIGHT", -26, 1)
+	if searchBox then
+		searchBox:SetMaxLetters(50)
+		searchBox:HookScript("OnTextChanged", function(self)
+			local text = self:GetText():trim()
+			if text == searchText then
+				return
+			end
+			searchText = text
+			if window:IsShown() then
+				updateSackDisplay(true)
+			end
+		end)
 	end
-	sessionLabel:SetNormalFontObject("GameFontNormalLeft")
-	sessionLabel:SetHighlightFontObject("GameFontHighlightLeft")
-	sessionLabel:RegisterForClicks("LeftButtonUp", "LeftButtonDown", "RightButtonUp", "RightButtonDown")
-	sessionLabel:SetScript("OnHide", function()
-		window:StopMovingOrSizing()
-	end)
-	sessionLabel:SetScript("OnMouseUp", function()
-		window:StopMovingOrSizing()
-	end)
-	sessionLabel:SetScript("OnMouseDown", function()
-		window:StartMoving()
-	end)
-	sessionLabel:SetScript("OnDoubleClick", function()
-		sessionLabel:Hide()
-		searchLabel:Show()
-		searchBox:Show()
-		searchThrough = currentSackContents
-	end)
-	sessionLabel:SetScript("OnEnter", function(self)
-		GameTooltip:SetOwner(self, "ANCHOR_TOPLEFT", -8, 8)
-		GameTooltip:AddLine(addonName)
-		GameTooltip:AddLine(L.quickTipsDoubleClick, 1, 1, 1, 1)
-		GameTooltip:AddLine(L.quickTipsLeftClick, 1, 1, 1, 1)
-		GameTooltip:Show()
-	end)
-	sessionLabel:SetScript("OnLeave", function(self)
-		if GameTooltip:IsOwned(self) then
-			GameTooltip:Hide()
-		end
-	end)
-
-	if isModern then
-		searchLabel = window.TitleContainer:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-		searchLabel:SetPoint("TOPLEFT", window.TitleContainer, "TOPLEFT", 40, isRetail and -2 or 0)
-		searchLabel:SetPoint("BOTTOMLEFT", window.TitleContainer, "BOTTOMLEFT", 40, 0)
-	else
-		searchLabel = window:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-		searchLabel:SetPoint("TOPLEFT", titlebg, 6, -3)
-	end
-	searchLabel:SetText(L["Filter"] .. ":")
-	searchLabel:SetJustifyH("LEFT")
-	searchLabel:SetTextColor(1, 1, 1, 1)
-	searchLabel:Hide()
-
-	if isModern then
-		searchBox = CreateFrame("EditBox", nil, window.TitleContainer)
-		searchBox:SetPoint("TOPLEFT", searchLabel, "TOPRIGHT", 6, 1)
-		searchBox:SetPoint("BOTTOMRIGHT", window.TitleContainer, "BOTTOMRIGHT", sendButton and -105 or -60, 0)
-	else
-		searchBox = CreateFrame("EditBox", nil, window, "BackdropTemplate")
-		searchBox:SetPoint("TOPLEFT", searchLabel, "TOPRIGHT", 6, 1)
-		searchBox:SetPoint("BOTTOMRIGHT", titlebg, "BOTTOMRIGHT", -26, 1)
-		searchBox:SetBackdrop({
-			edgeFile = nil,
-			bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
-			insets = { left = 0, right = 0, top = 0, bottom = 0 },
-			tile = true,
-			tileSize = 16,
-			edgeSize = 1,
-		})
-		searchBox:SetBackdropColor(0, 0, 0, 0.5)
-	end
-	searchBox:SetTextInsets(4, 4, 0, 0)
-	searchBox:SetMaxLetters(50)
-	searchBox:SetFontObject("ChatFontNormal")
-	searchBox:SetScript("OnShow", function(self)
-		self:SetFocus()
-	end)
-	searchBox:SetScript("OnHide", function(self)
-		self:ClearFocus()
-		self:SetText("")
-	end)
-	searchBox:SetScript("OnEscapePressed", clearSearch)
-	searchBox:SetScript("OnTextChanged", filterSack)
-	searchBox:SetAutoFocus(false)
-	searchBox:Hide()
 
 	if isModern then
 		nextButton = CreateFrame("Button", "BugSackNextButton", window, "SharedButtonTemplate")
