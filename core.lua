@@ -183,6 +183,8 @@ do
 	local isSending = false
 	local nextTransferId = time() % 9000
 	local incomingTransfers = {}
+	local pendingBugs = {}
+	local nextPendingId = 0
 
 	local function processSendQueue()
 		local transfer = sendQueue[1]
@@ -197,9 +199,7 @@ do
 			transfer.index = transfer.index + 1
 			if transfer.index > #transfer.chunks then
 				table.remove(sendQueue, 1)
-				local sentMessage = L["%d bugs have been sent to %s. He must have BugSack to be able to examine them."]:format(
-					transfer.count, transfer.target
-				)
+				local sentMessage = L.bugsSent:format(transfer.count, transfer.target)
 				print(sentMessage)
 				if not sendQueue[1] then
 					isSending = false
@@ -281,6 +281,32 @@ do
 		end
 	end
 
+	local function acceptPendingBugs(_, link)
+		local idText = link:match("^addon:bugsack:(%d+)$")
+		local pendingId = tonumber(idText)
+		local pending = pendingId and pendingBugs[pendingId]
+		if not pending then
+			return
+		end
+
+		pendingBugs[pendingId] = nil
+		if not next(pendingBugs) then
+			EventRegistry:UnregisterCallback("SetItemRef", pendingBugs)
+		end
+
+		local sessionId = BugGrabber:GetSessionId()
+		local errors = pending.errors
+		for i = 1, #errors do
+			local err = errors[i]
+			err.session = sessionId
+			BugGrabber:StoreError(err)
+		end
+
+		addon:UpdateDisplay()
+		local storedMessage = L.bugsStored:format(#errors, pending.sender)
+		print(storedMessage)
+	end
+
 	local function receivePayload(sender, encodedPayload)
 		local decodeOk, decoded = pcall(DecodeBase64, encodedPayload)
 		if not decodeOk or not decoded then
@@ -301,27 +327,33 @@ do
 			return
 		end
 
-		local sessionId = BugGrabber:GetSessionId()
-		local storedCount = 0
-		for _, err in next, errors do
+		local receivedErrors = {}
+		for i = 1, #errors do
+			local err = errors[i]
 			if type(err) == "table" and type(err.message) == "string" then
-				BugGrabber:StoreError({
+				receivedErrors[#receivedErrors + 1] = {
 					message = err.message,
 					stack = type(err.stack) == "string" and err.stack or nil,
 					locals = type(err.locals) == "string" and err.locals or nil,
-					counter = type(err.counter) == "number" and err.counter or nil,
-					time = type(err.time) == "number" and err.time or nil,
+					counter = type(err.counter) == "number" and err.counter or 1,
+					time = (type(err.time) == "number" or type(err.time) == "string") and err.time or time(),
 					source = sender,
-					session = sessionId,
-				})
-				storedCount = storedCount + 1
+				}
 			end
 		end
 
-		if storedCount > 0 then
-			addon:UpdateDisplay()
-			local receivedMessage = L["You've received %d bugs from %s."]:format(storedCount, sender)
-			print(receivedMessage)
+		if #receivedErrors > 0 then
+			if not next(pendingBugs) then
+				EventRegistry:RegisterCallback("SetItemRef", acceptPendingBugs, pendingBugs)
+			end
+			nextPendingId = nextPendingId + 1
+			pendingBugs[nextPendingId] = {
+				sender = sender,
+				errors = receivedErrors,
+			}
+			local acceptLink = ("|cffeda55f|Haddon:bugsack:%d|h[%s]|h|r"):format(nextPendingId, L.clickHere)
+			local pendingMessage = L.acceptBugs:format(acceptLink, #receivedErrors, sender)
+			print(pendingMessage)
 		else
 			local failMessage = L["Failure to deserialize incoming data from %s."]:format(sender)
 			print(failMessage)
