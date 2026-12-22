@@ -390,7 +390,7 @@ elseif locale == "ruRU" then
 	L.useMasterDesc = "Воспроизводить звук ошибки через канал 'Master'."
 	L.addonCompartment = "Иконка в отделении для аддонов"
 	L.addonCompartment_desc = "Показывать иконку BugSack в отделении аддонов."
-	L.highlight = "Подсветка"
+	L.highlight = "Выделить всё"
 	L.sendFiltered = "Отправить совпадающие баги (%d) игроку, указанному ниже."
 	L.clickHere = "Нажмите здесь"
 	L.acceptBugs = "%s, чтобы принять %d |4баг:бага:багов; от %s."
