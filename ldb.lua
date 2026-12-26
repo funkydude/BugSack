@@ -30,7 +30,7 @@ function plugin.OnClick(self, button)
 end
 
 hooksecurefunc(addon, "UpdateDisplay", function()
-	local count = #addon:GetErrors(BugGrabber:GetSessionId())
+	local count = addon:GetErrorCount(BugGrabber:GetSessionId())
 	plugin.text = count
 	plugin.icon = count == 0 and "Interface\\AddOns\\BugSack\\Media\\icon"
 		or "Interface\\AddOns\\BugSack\\Media\\icon_red"

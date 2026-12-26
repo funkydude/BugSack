@@ -99,6 +99,21 @@ function addon:GetErrors(sessionId)
 	end
 end
 
+function addon:GetErrorCount(sessionId)
+	local db = BugGrabber:GetDB()
+	if sessionId then
+		local count = 0
+		for i = 1, #db do
+			if sessionId == db[i].session then
+				count = count + 1
+			end
+		end
+		return count
+	else
+		return #db
+	end
+end
+
 do
 	local function colorStack(ret)
 		ret = ret:gsub("Interface/AddOns/", "")
@@ -479,9 +494,7 @@ do
 			EventRegistry:TriggerEvent("BugGrabber.DisplayRegistered")
 
 			-- Make sure we grab any errors fired before BugSack finished loading.
-			local sessionId = BugGrabber:GetSessionId()
-			local session = addon:GetErrors(sessionId)
-			if #session > 0 then
+			if addon:GetErrorCount(BugGrabber:GetSessionId()) > 0 then
 				if not addon.db.mute then
 					local sound = LibSharedMedia:Fetch("sound", addon.db.soundMedia)
 					if addon.db.useMaster then
